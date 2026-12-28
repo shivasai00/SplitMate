@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field, field_validator
 
 class GroupCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=120, examples=["Goa Trip"])
+    access_code: Optional[str] = Field(default="", max_length=64, examples=["1234"])
 
     @field_validator("name")
     @classmethod
@@ -21,6 +22,13 @@ class GroupCreate(BaseModel):
         if not cleaned:
             raise ValueError("Group name cannot be empty.")
         return cleaned
+
+    @field_validator("access_code")
+    @classmethod
+    def strip_access_code(cls, v: Optional[str]) -> str:
+        if v is None:
+            return ""
+        return v.strip()
 
 
 class GroupResponse(BaseModel):
