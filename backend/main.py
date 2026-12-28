@@ -47,6 +47,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(
+    root_path="/api",
     title="SplitMate API",
     description=(
         "Group Trip & Hostel Expense Splitter with a Greedy Debt-Simplification "
