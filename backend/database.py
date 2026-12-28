@@ -5,14 +5,15 @@ If MySQL is not configured or cannot be reached at startup, it automatically
 falls back to a local SQLite database so the app runs cleanly on first launch.
 
 Schema (identical semantics in MySQL and SQLite):
-  1. groups_tbl (id, name, created_at)
-  2. users      (id, group_id FK -> groups_tbl.id, name, upi_id)
-  3. expenses   (id, group_id FK -> groups_tbl.id, paid_by FK -> users.id,
+1. groups_tbl (id, name, access_code, created_at)
+2. users      (id, group_id FK -> groups_tbl.id, name, upi_id)
+3. expenses   (id, group_id FK -> groups_tbl.id, paid_by FK -> users.id,
                  description, amount DECIMAL(10,2), created_at)
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import sqlite3
@@ -192,6 +193,7 @@ def _create_tables_mysql(conn: Any) -> None:
             CREATE TABLE IF NOT EXISTS groups_tbl (
                 id INT AUTO_INCREMENT PRIMARY KEY,
                 name VARCHAR(120) NOT NULL,
+                access_code VARCHAR(128) NULL,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
             """
@@ -236,6 +238,7 @@ def _create_tables_sqlite(conn: sqlite3.Connection) -> None:
         CREATE TABLE IF NOT EXISTS groups_tbl (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL,
+            access_code TEXT NULL,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
 
@@ -266,9 +269,9 @@ def seed_demo_data(conn: Any, engine: str) -> None:
     """Seed the default 'Weekend Trip' demo group if the database is empty.
 
     Demonstrates:
-      - Shiva paid ₹600 for Cab         (net: -₹400)
-      - Rahul paid ₹900 for Food        (net: -₹100)
-      - Kiran paid ₹1,500 for Hotel Room (net: +₹500)
+- Shiva paid ₹600 for Cab         (net: -₹400)
+- Rahul paid ₹900 for Food        (net: -₹100)
+- Kiran paid ₹1,500 for Hotel Room (net: +₹500)
       Total = ₹3,000 | Fair Share = ₹1,000 | 2 Simplified Transfers:
         Shiva -> Kiran: ₹400.00
         Rahul -> Kiran: ₹100.00
@@ -316,6 +319,11 @@ def seed_demo_data(conn: Any, engine: str) -> None:
         )
 
     logger.info("Seeded demo group 'Weekend Trip' with 3 members and 3 expenses.")
+
+
+def hash_code(code: str) -> str:
+    """Hash a group PIN/access code using SHA-256."""
+    return hashlib.sha256(code.strip().encode("utf-8")).hexdigest()
 
 
 def init_db() -> str:
