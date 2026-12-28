@@ -108,20 +108,19 @@ export function App() {
         setGroups(groupList);
         setBackendError(null);
 
-        if (groupList.length === 0) {
-          setSelectedGroupId(null);
+        const targetId =
+          preferredGroupId &&
+          groupList.some((g) => g.id === preferredGroupId)
+            ? preferredGroupId
+            : null;
+        setSelectedGroupId(targetId);
+        if (targetId !== null) {
+          await fetchGroupDetails(targetId);
+        } else {
           setMembers([]);
           setExpenses([]);
           setSettlement(null);
           setLockedGroupId(null);
-        } else {
-          const targetId =
-            preferredGroupId &&
-            groupList.some((g) => g.id === preferredGroupId)
-              ? preferredGroupId
-              : groupList[0].id;
-          setSelectedGroupId(targetId);
-          await fetchGroupDetails(targetId);
         }
       } catch (err) {
         setBackendError(
