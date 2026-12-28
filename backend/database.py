@@ -37,7 +37,10 @@ except ImportError:  # pragma: no cover - optional if user only uses SQLite
 
 # Active engine is determined once during init_db(): "mysql" or "sqlite"
 ACTIVE_ENGINE: str = "sqlite"
-SQLITE_PATH: str = os.getenv("SQLITE_PATH", str(BACKEND_DIR / "splitmate.db"))
+SQLITE_PATH: str = os.getenv(
+    "SQLITE_PATH",
+    "/tmp/splitmate.db" if os.getenv("VERCEL") else str(BACKEND_DIR / "splitmate.db"),
+)
 
 
 def _mysql_config() -> dict[str, Any] | None:
