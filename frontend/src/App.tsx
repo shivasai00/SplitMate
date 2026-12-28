@@ -33,6 +33,23 @@ interface Toast {
 }
 
 const PIN_KEY = (groupId: number) => `splitmate_pin_${groupId}`;
+const MY_GROUPS_KEY = "splitmate_my_groups";
+
+function getMyGroupIds(): number[] {
+  try {
+    const raw = localStorage.getItem(MY_GROUPS_KEY);
+    return raw ? (JSON.parse(raw) as number[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function addMyGroupId(groupId: number) {
+  const ids = getMyGroupIds();
+  if (!ids.includes(groupId)) {
+    localStorage.setItem(MY_GROUPS_KEY, JSON.stringify([...ids, groupId]));
+  }
+}
 
 export function App() {
   const [dbEngine, setDbEngine] = useState<string | null>(null);
@@ -162,6 +179,7 @@ export function App() {
     if (!lockedGroupId || !pinInput.trim()) return;
     localStorage.setItem(PIN_KEY(lockedGroupId), pinInput.trim());
     await fetchGroupDetails(lockedGroupId);
+    addMyGroupId(lockedGroupId);
   };
 
   const handleCreateGroup = async (name: string) => {
@@ -170,6 +188,7 @@ export function App() {
     );
     const accessCode = pin ? pin.trim() : "";
     const created = await api.createGroup(name, accessCode);
+    addMyGroupId(created.id);
     if (accessCode) {
       localStorage.setItem(PIN_KEY(created.id), accessCode);
     }
@@ -223,6 +242,8 @@ export function App() {
     }
   };
 
+  const myGroupIds = getMyGroupIds();
+  const visibleGroups = groups.filter((g) => myGroupIds.includes(g.id));
   const activeGroup = groups.find((g) => g.id === selectedGroupId) ?? null;
   const totalSpend = settlement?.total_spend ?? 0;
   const fairShare = settlement?.fair_share ?? 0;
@@ -281,7 +302,7 @@ export function App() {
         {/* Group Switcher */}
         <section aria-label="Group selector">
           <GroupSelector
-            groups={groups}
+            groups={visibleGroups}
             selectedGroupId={selectedGroupId}
             onSelectGroup={handleSelectGroup}
             onCreateGroup={handleCreateGroup}
