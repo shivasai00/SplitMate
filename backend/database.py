@@ -270,6 +270,7 @@ def seed_demo_data(conn: Any, engine: str) -> None:
         Rahul -> Kiran: ₹100.00
     """
     existing = execute_fetchone(conn, engine, "SELECT COUNT(*) AS cnt FROM groups_tbl")
+    return
     if existing and int(existing["cnt"]) > 0:
         return
 
