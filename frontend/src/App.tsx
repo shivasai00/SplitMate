@@ -10,6 +10,7 @@ import {
   Database,
   Split,
   X,
+  Lock,
 } from "lucide-react";
 import {
   api,
@@ -31,6 +32,8 @@ interface Toast {
   message: string;
 }
 
+const PIN_KEY = (groupId: number) => `splitmate_pin_${groupId}`;
+
 export function App() {
   const [dbEngine, setDbEngine] = useState<string | null>(null);
   const [groups, setGroups] = useState<Group[]>([]);
@@ -43,6 +46,8 @@ export function App() {
   const [loadingGroups, setLoadingGroups] = useState(true);
   const [loadingGroupData, setLoadingGroupData] = useState(false);
   const [backendError, setBackendError] = useState<string | null>(null);
+  const [lockedGroupId, setLockedGroupId] = useState<number | null>(null);
+  const [pinInput, setPinInput] = useState("");
   const [toasts, setToasts] = useState<Toast[]>([]);
 
   const pushToast = useCallback((type: Toast["type"], message: string) => {
@@ -57,27 +62,39 @@ export function App() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   };
 
-  const fetchGroupDetails = useCallback(async (groupId: number) => {
-    setLoadingGroupData(true);
-    try {
-      const [memberList, expenseList, summary] = await Promise.all([
-        api.listMembers(groupId),
-        api.listExpenses(groupId),
-        api.getSettlements(groupId),
-      ]);
-      setMembers(memberList);
-      setExpenses(expenseList);
-      setSettlement(summary);
-      setBackendError(null);
-    } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : "Failed to load group details.";
-      setBackendError(msg);
-      pushToast("error", msg);
-    } finally {
-      setLoadingGroupData(false);
-    }
-  }, [pushToast]);
+  const fetchGroupDetails = useCallback(
+    async (groupId: number) => {
+      setLoadingGroupData(true);
+      try {
+        const [memberList, expenseList, summary] = await Promise.all([
+          api.listMembers(groupId),
+          api.listExpenses(groupId),
+          api.getSettlements(groupId),
+        ]);
+        setMembers(memberList);
+        setExpenses(expenseList);
+        setSettlement(summary);
+        setLockedGroupId(null);
+        setBackendError(null);
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : "Failed to load group details.";
+        if (msg.toLowerCase().includes("pin") || msg.includes("403")) {
+          setLockedGroupId(groupId);
+          setMembers([]);
+          setExpenses([]);
+          setSettlement(null);
+          setBackendError(null);
+        } else {
+          setBackendError(msg);
+          pushToast("error", msg);
+        }
+      } finally {
+        setLoadingGroupData(false);
+      }
+    },
+    [pushToast]
+  );
 
   const loadGroupsAndHealth = useCallback(
     async (preferredGroupId?: number | null) => {
@@ -96,6 +113,7 @@ export function App() {
           setMembers([]);
           setExpenses([]);
           setSettlement(null);
+          setLockedGroupId(null);
         } else {
           const targetId =
             preferredGroupId &&
@@ -136,16 +154,36 @@ export function App() {
   const handleSelectGroup = (groupId: number) => {
     if (groupId === selectedGroupId) return;
     setSelectedGroupId(groupId);
+    setPinInput("");
     fetchGroupDetails(groupId);
   };
 
+  const handleUnlockGroup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!lockedGroupId || !pinInput.trim()) return;
+    localStorage.setItem(PIN_KEY(lockedGroupId), pinInput.trim());
+    await fetchGroupDetails(lockedGroupId);
+  };
+
   const handleCreateGroup = async (name: string) => {
-    const created = await api.createGroup(name);
+    const pin = window.prompt(
+      `Optional: Set a PIN / access code for "${name}" (leave blank for no PIN):`
+    );
+    const accessCode = pin ? pin.trim() : "";
+    const created = await api.createGroup(name, accessCode);
+    if (accessCode) {
+      localStorage.setItem(PIN_KEY(created.id), accessCode);
+    }
     const updatedGroups = await api.listGroups();
     setGroups(updatedGroups);
     setSelectedGroupId(created.id);
     await fetchGroupDetails(created.id);
-    pushToast("success", `Group "${created.name}" created.`);
+    pushToast(
+      "success",
+      accessCode
+        ? `Group "${created.name}" created with PIN protection.`
+        : `Group "${created.name}" created.`
+    );
   };
 
   const handleAddMember = async (payload: {
@@ -175,7 +213,7 @@ export function App() {
   const handleDeleteExpense = async (expenseId: number) => {
     if (!selectedGroupId) return;
     try {
-      await api.deleteExpense(expenseId);
+      await api.deleteExpense(expenseId, selectedGroupId);
       await refreshActiveGroup(selectedGroupId);
       pushToast("success", "Expense deleted and balances updated.");
     } catch (err) {
@@ -270,201 +308,234 @@ export function App() {
           </div>
         )}
 
-        {/* 3 Summary Metric Cards */}
-        <section
-          aria-label="Summary metrics"
-          className="grid grid-cols-1 gap-4 sm:grid-cols-3"
-        >
-          {/* Total Group Spend */}
-          <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-xs transition-shadow hover:shadow-sm">
-            <div className="flex items-center justify-between">
-              <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                Total Group Spend
-              </p>
-              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
-                <Wallet className="h-4.5 w-4.5" />
-              </div>
+        {/* Locked Group Screen */}
+        {lockedGroupId !== null ? (
+          <section className="mx-auto max-w-md rounded-2xl border border-indigo-200/80 bg-white p-8 text-center shadow-sm">
+            <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600">
+              <Lock className="h-6 w-6" />
             </div>
-            <p className="mt-3 text-3xl font-extrabold tracking-tight text-slate-900 tabular-nums">
-              {loadingGroupData && !settlement ? "—" : formatINR(totalSpend)}
+            <h2 className="text-base font-bold text-slate-900">
+              {activeGroup?.name ?? "Group"} is PIN-protected
+            </h2>
+            <p className="mt-1 text-xs text-slate-500">
+              Enter the group PIN to view members, expenses, and settlements.
             </p>
-            <p className="mt-1.5 text-xs text-slate-500">
-              {activeGroup
-                ? `${expenses.length} ${
-                    expenses.length === 1 ? "expense" : "expenses"
-                  } in ${activeGroup.name}`
-                : "Select or create a group"}
-            </p>
-          </div>
-
-          {/* Fair Share per Person */}
-          <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-xs transition-shadow hover:shadow-sm">
-            <div className="flex items-center justify-between">
-              <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                Fair Share per Person
-              </p>
-              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-sky-50 text-sky-600">
-                <Users className="h-4.5 w-4.5" />
-              </div>
-            </div>
-            <p className="mt-3 text-3xl font-extrabold tracking-tight text-slate-900 tabular-nums">
-              {loadingGroupData && !settlement ? "—" : formatINR(fairShare)}
-            </p>
-            <p className="mt-1.5 text-xs text-slate-500">
-              {members.length > 0
-                ? `Equal split across ${members.length} ${
-                    members.length === 1 ? "member" : "members"
-                  }`
-                : "Add members to calculate share"}
-            </p>
-          </div>
-
-          {/* Transfers Needed */}
-          <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-xs transition-shadow hover:shadow-sm">
-            <div className="flex items-center justify-between">
-              <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                Transfers Needed
-              </p>
-              <div
-                className={`flex h-9 w-9 items-center justify-center rounded-xl ${
-                  transfersNeeded === 0
-                    ? "bg-emerald-50 text-emerald-600"
-                    : "bg-violet-50 text-violet-600"
-                }`}
+            <form onSubmit={handleUnlockGroup} className="mt-5 flex gap-2">
+              <input
+                type="password"
+                value={pinInput}
+                onChange={(e) => setPinInput(e.target.value)}
+                placeholder="Enter group PIN"
+                className="flex-1 rounded-xl border border-slate-200 px-3.5 py-2 text-sm text-slate-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                autoFocus
+              />
+              <button
+                type="submit"
+                className="cursor-pointer rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
               >
-                <ArrowRightLeft className="h-4.5 w-4.5" />
-              </div>
-            </div>
-            <div className="mt-3 flex items-baseline gap-2.5">
-              <p className="text-3xl font-extrabold tracking-tight text-slate-900 tabular-nums">
-                {loadingGroupData && !settlement ? "—" : transfersNeeded}
-              </p>
-              {savedTransfers > 0 && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-200">
-                  Saved {savedTransfers}
-                </span>
-              )}
-            </div>
-            <p className="mt-1.5 text-xs text-slate-500">
-              {transfersNeeded === 0
-                ? totalSpend > 0
-                  ? "Everyone is completely settled up"
-                  : "No pending settlements"
-                : `Minimized from up to ${maxPossible} pairwise ${
-                    maxPossible === 1 ? "transfer" : "transfers"
-                  }`}
-            </p>
-          </div>
-        </section>
-
-        {/* Main Workspace Grid */}
-        {selectedGroupId !== null ? (
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-            {/* Left Primary Column */}
-            <div className="space-y-6 lg:col-span-7">
-              {/* Prominent Simplified Settlements Card */}
-              <section className="rounded-2xl border border-indigo-200/70 bg-white shadow-sm shadow-indigo-100/40">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-4 sm:px-6">
-                  <div className="flex items-center gap-2.5">
-                    <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-white shadow-xs shadow-indigo-200">
-                      <Sparkles className="h-4 w-4" />
-                    </div>
-                    <div>
-                      <h2 className="text-base font-bold text-slate-900">
-                        Simplified Settlements
-                      </h2>
-                      <p className="text-xs text-slate-500">
-                        Minimum UPI transfers to settle the entire group
-                      </p>
-                    </div>
+                Unlock
+              </button>
+            </form>
+          </section>
+        ) : (
+          <>
+            {/* 3 Summary Metric Cards */}
+            <section
+              aria-label="Summary metrics"
+              className="grid grid-cols-1 gap-4 sm:grid-cols-3"
+            >
+              {/* Total Group Spend */}
+              <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-xs transition-shadow hover:shadow-sm">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                    Total Group Spend
+                  </p>
+                  <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
+                    <Wallet className="h-4.5 w-4.5" />
                   </div>
-
-                  <span className="inline-flex items-center gap-1 rounded-full border border-indigo-100 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700">
-                    Greedy Heaps • O(N log N)
-                  </span>
                 </div>
+                <p className="mt-3 text-3xl font-extrabold tracking-tight text-slate-900 tabular-nums">
+                  {loadingGroupData && !settlement ? "—" : formatINR(totalSpend)}
+                </p>
+                <p className="mt-1.5 text-xs text-slate-500">
+                  {activeGroup
+                    ? `${expenses.length} ${
+                        expenses.length === 1 ? "expense" : "expenses"
+                      } in ${activeGroup.name}`
+                    : "Select or create a group"}
+                </p>
+              </div>
 
-                <div className="p-5 sm:p-6">
-                  {loadingGroupData && !settlement ? (
-                    <div className="space-y-3">
-                      <div className="h-20 animate-pulse rounded-xl bg-slate-100" />
-                      <div className="h-20 animate-pulse rounded-xl bg-slate-100" />
-                    </div>
-                  ) : !settlement || settlement.settlements.length === 0 ? (
-                    <div className="rounded-xl border border-dashed border-emerald-200 bg-emerald-50/40 px-6 py-10 text-center">
-                      <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-full bg-emerald-100 text-emerald-600">
-                        <CheckCircle2 className="h-6 w-6" />
-                      </div>
-                      <p className="text-sm font-bold text-slate-900">
-                        {members.length === 0
-                          ? "Add friends to get started"
-                          : totalSpend === 0
-                          ? "No expenses logged yet"
-                          : "All settled up!"}
-                      </p>
-                      <p className="mt-1 text-xs text-slate-500">
-                        {members.length === 0
-                          ? "Add at least two members in Group Balances to split expenses."
-                          : totalSpend === 0
-                          ? "Add an expense on the right and SplitMate will compute the optimal plan."
-                          : "Every member's net balance is within ₹0.01 — zero transfers needed."}
-                      </p>
-                    </div>
-                  ) : (
-                    <div className="space-y-3">
-                      {settlement.settlements.map((t) => (
-                        <SettlementCard
-                          key={`${t.from_id}-${t.to_id}-${t.amount}`}
-                          transfer={t}
-                          onCopySuccess={(msg) => pushToast("success", msg)}
-                          onCopyError={(msg) => pushToast("error", msg)}
-                        />
-                      ))}
-                    </div>
+              {/* Fair Share per Person */}
+              <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-xs transition-shadow hover:shadow-sm">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                    Fair Share per Person
+                  </p>
+                  <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-sky-50 text-sky-600">
+                    <Users className="h-4.5 w-4.5" />
+                  </div>
+                </div>
+                <p className="mt-3 text-3xl font-extrabold tracking-tight text-slate-900 tabular-nums">
+                  {loadingGroupData && !settlement ? "—" : formatINR(fairShare)}
+                </p>
+                <p className="mt-1.5 text-xs text-slate-500">
+                  {members.length > 0
+                    ? `Equal split across ${members.length} ${
+                        members.length === 1 ? "member" : "members"
+                      }`
+                    : "Add members to calculate share"}
+                </p>
+              </div>
+
+              {/* Transfers Needed */}
+              <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-xs transition-shadow hover:shadow-sm">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                    Transfers Needed
+                  </p>
+                  <div
+                    className={`flex h-9 w-9 items-center justify-center rounded-xl ${
+                      transfersNeeded === 0
+                        ? "bg-emerald-50 text-emerald-600"
+                        : "bg-violet-50 text-violet-600"
+                    }`}
+                  >
+                    <ArrowRightLeft className="h-4.5 w-4.5" />
+                  </div>
+                </div>
+                <div className="mt-3 flex items-baseline gap-2.5">
+                  <p className="text-3xl font-extrabold tracking-tight text-slate-900 tabular-nums">
+                    {loadingGroupData && !settlement ? "—" : transfersNeeded}
+                  </p>
+                  {savedTransfers > 0 && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-200">
+                      Saved {savedTransfers}
+                    </span>
                   )}
                 </div>
-              </section>
-
-              {/* Expense List */}
-              <ExpenseList
-                expenses={expenses}
-                onDeleteExpense={handleDeleteExpense}
-                isLoading={loadingGroupData && expenses.length === 0}
-              />
-            </div>
-
-            {/* Right Sidebar Column */}
-            <div className="space-y-6 lg:col-span-5">
-              <AddExpenseForm
-                members={members}
-                onAddExpense={handleAddExpense}
-                disabled={loadingGroupData}
-              />
-
-              <BalanceSummary
-                balances={settlement?.balances ?? []}
-                totalSpend={totalSpend}
-                onAddMember={handleAddMember}
-                isLoading={loadingGroupData && !settlement}
-              />
-            </div>
-          </div>
-        ) : (
-          !loadingGroups &&
-          !backendError && (
-            <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-12 text-center">
-              <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600">
-                <Users className="h-6 w-6" />
+                <p className="mt-1.5 text-xs text-slate-500">
+                  {transfersNeeded === 0
+                    ? totalSpend > 0
+                      ? "Everyone is completely settled up"
+                      : "No pending settlements"
+                    : `Minimized from up to ${maxPossible} pairwise ${
+                        maxPossible === 1 ? "transfer" : "transfers"
+                      }`}
+                </p>
               </div>
-              <h2 className="text-base font-bold text-slate-900">
-                Create your first SplitMate group
-              </h2>
-              <p className="mt-1 text-sm text-slate-500">
-                Click <span className="font-semibold text-indigo-600">+ New Group</span> above
-                to start splitting trip or hostel bills.
-              </p>
-            </div>
-          )
+            </section>
+
+            {/* Main Workspace Grid */}
+            {selectedGroupId !== null ? (
+              <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+                {/* Left Primary Column */}
+                <div className="space-y-6 lg:col-span-7">
+                  {/* Prominent Simplified Settlements Card */}
+                  <section className="rounded-2xl border border-indigo-200/70 bg-white shadow-sm shadow-indigo-100/40">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-4 sm:px-6">
+                      <div className="flex items-center gap-2.5">
+                        <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-white shadow-xs shadow-indigo-200">
+                          <Sparkles className="h-4 w-4" />
+                        </div>
+                        <div>
+                          <h2 className="text-base font-bold text-slate-900">
+                            Simplified Settlements
+                          </h2>
+                          <p className="text-xs text-slate-500">
+                            Minimum UPI transfers to settle the entire group
+                          </p>
+                        </div>
+                      </div>
+
+                      <span className="inline-flex items-center gap-1 rounded-full border border-indigo-100 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700">
+                        Greedy Heaps • O(N log N)
+                      </span>
+                    </div>
+
+                    <div className="p-5 sm:p-6">
+                      {loadingGroupData && !settlement ? (
+                        <div className="space-y-3">
+                          <div className="h-20 animate-pulse rounded-xl bg-slate-100" />
+                          <div className="h-20 animate-pulse rounded-xl bg-slate-100" />
+                        </div>
+                      ) : !settlement || settlement.settlements.length === 0 ? (
+                        <div className="rounded-xl border border-dashed border-emerald-200 bg-emerald-50/40 px-6 py-10 text-center">
+                          <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-full bg-emerald-100 text-emerald-600">
+                            <CheckCircle2 className="h-6 w-6" />
+                          </div>
+                          <p className="text-sm font-bold text-slate-900">
+                            {members.length === 0
+                              ? "Add friends to get started"
+                              : totalSpend === 0
+                              ? "No expenses logged yet"
+                              : "All settled up!"}
+                          </p>
+                          <p className="mt-1 text-xs text-slate-500">
+                            {members.length === 0
+                              ? "Add at least two members in Group Balances to split expenses."
+                              : totalSpend === 0
+                              ? "Add an expense on the right and SplitMate will compute the optimal plan."
+                              : "Every member's net balance is within ₹0.01 — zero transfers needed."}
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="space-y-3">
+                          {settlement.settlements.map((t) => (
+                            <SettlementCard
+                              key={`${t.from_id}-${t.to_id}-${t.amount}`}
+                              transfer={t}
+                              onCopySuccess={(msg) => pushToast("success", msg)}
+                              onCopyError={(msg) => pushToast("error", msg)}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </section>
+
+                  {/* Expense List */}
+                  <ExpenseList
+                    expenses={expenses}
+                    onDeleteExpense={handleDeleteExpense}
+                    isLoading={loadingGroupData && expenses.length === 0}
+                  />
+                </div>
+
+                {/* Right Sidebar Column */}
+                <div className="space-y-6 lg:col-span-5">
+                  <AddExpenseForm
+                    members={members}
+                    onAddExpense={handleAddExpense}
+                    disabled={loadingGroupData}
+                  />
+
+                  <BalanceSummary
+                    balances={settlement?.balances ?? []}
+                    totalSpend={totalSpend}
+                    onAddMember={handleAddMember}
+                    isLoading={loadingGroupData && !settlement}
+                  />
+                </div>
+              </div>
+            ) : (
+              !loadingGroups &&
+              !backendError && (
+                <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-12 text-center">
+                  <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600">
+                    <Users className="h-6 w-6" />
+                  </div>
+                  <h2 className="text-base font-bold text-slate-900">
+                    Create your first SplitMate group
+                  </h2>
+                  <p className="mt-1 text-sm text-slate-500">
+                    Click <span className="font-semibold text-indigo-600">+ New Group</span> above
+                    to start splitting trip or hostel bills.
+                  </p>
+                </div>
+              )
+            )}
+          </>
         )}
       </main>
 
