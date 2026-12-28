@@ -7,7 +7,7 @@ import os
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, status
+from fastapi import FastAPI, Header, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 
 from algorithm import simplify_debts
@@ -18,6 +18,7 @@ from database import (
     execute_insert,
     get_db,
     get_engine,
+    hash_code,
     init_db,
     placeholder,
 )
@@ -76,7 +77,10 @@ app.add_middleware(
 def _ensure_group_exists(conn: Any, engine: str, group_id: int) -> dict[str, Any]:
     p = placeholder()
     group = execute_fetchone(
-        conn, engine, f"SELECT id, name, created_at FROM groups_tbl WHERE id = {p}", (group_id,)
+        conn,
+        engine,
+        f"SELECT id, name, access_code, created_at FROM groups_tbl WHERE id = {p}",
+        (group_id,),
     )
     if not group:
         raise HTTPException(
@@ -84,6 +88,18 @@ def _ensure_group_exists(conn: Any, engine: str, group_id: int) -> dict[str, Any
             detail=f"Group with id {group_id} not found.",
         )
     return group
+
+
+def _verify_group_access(group: dict[str, Any], x_group_code: str | None) -> None:
+    """Block access with 403 if the group has a PIN and the header doesn't match."""
+    stored_hash = group.get("access_code")
+    if not stored_hash:
+        return  # Group has no PIN set (backwards compatible with existing groups)
+    if not x_group_code or hash_code(x_group_code) != stored_hash:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invalid or missing group PIN.",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -137,14 +153,23 @@ def list_groups() -> list[GroupResponse]:
     tags=["Groups"],
 )
 def create_group(payload: GroupCreate) -> GroupResponse:
-    """Create a new expense-sharing group."""
+    """Create a new expense-sharing group with an optional PIN/access code."""
     p = placeholder()
+    raw_code = (getattr(payload, "access_code", "") or "").strip()
+    code_hash = hash_code(raw_code) if raw_code else None
+
     with get_db() as (conn, engine):
         group_id = execute_insert(
-            conn, engine, f"INSERT INTO groups_tbl (name) VALUES ({p})", (payload.name,)
+            conn,
+            engine,
+            f"INSERT INTO groups_tbl (name, access_code) VALUES ({p}, {p})",
+            (payload.name, code_hash),
         )
         created = execute_fetchone(
-            conn, engine, f"SELECT id, name, created_at FROM groups_tbl WHERE id = {p}", (group_id,)
+            conn,
+            engine,
+            f"SELECT id, name, created_at FROM groups_tbl WHERE id = {p}",
+            (group_id,),
         )
 
     assert created is not None
@@ -163,11 +188,15 @@ def create_group(payload: GroupCreate) -> GroupResponse:
 # ---------------------------------------------------------------------------
 
 @app.get("/groups/{group_id}/members", response_model=list[MemberResponse], tags=["Members"])
-def list_members(group_id: int) -> list[MemberResponse]:
+def list_members(
+    group_id: int,
+    x_group_code: str | None = Header(default=None),
+) -> list[MemberResponse]:
     """List all members belonging to a group."""
     p = placeholder()
     with get_db() as (conn, engine):
-        _ensure_group_exists(conn, engine, group_id)
+        group = _ensure_group_exists(conn, engine, group_id)
+        _verify_group_access(group, x_group_code)
         rows = execute_fetchall(
             conn,
             engine,
@@ -192,11 +221,16 @@ def list_members(group_id: int) -> list[MemberResponse]:
     status_code=status.HTTP_201_CREATED,
     tags=["Members"],
 )
-def add_member(group_id: int, payload: MemberCreate) -> MemberResponse:
+def add_member(
+    group_id: int,
+    payload: MemberCreate,
+    x_group_code: str | None = Header(default=None),
+) -> MemberResponse:
     """Add a new member (with optional UPI ID) to a group."""
     p = placeholder()
     with get_db() as (conn, engine):
-        _ensure_group_exists(conn, engine, group_id)
+        group = _ensure_group_exists(conn, engine, group_id)
+        _verify_group_access(group, x_group_code)
         member_id = execute_insert(
             conn,
             engine,
@@ -224,7 +258,10 @@ def add_member(group_id: int, payload: MemberCreate) -> MemberResponse:
 # ---------------------------------------------------------------------------
 
 @app.get("/groups/{group_id}/expenses", response_model=list[ExpenseResponse], tags=["Expenses"])
-def list_expenses(group_id: int) -> list[ExpenseResponse]:
+def list_expenses(
+    group_id: int,
+    x_group_code: str | None = Header(default=None),
+) -> list[ExpenseResponse]:
     """List all expenses for a group (most recent first)."""
     p = placeholder()
     sql = f"""
@@ -242,7 +279,8 @@ def list_expenses(group_id: int) -> list[ExpenseResponse]:
         ORDER BY e.created_at DESC, e.id DESC
     """
     with get_db() as (conn, engine):
-        _ensure_group_exists(conn, engine, group_id)
+        group = _ensure_group_exists(conn, engine, group_id)
+        _verify_group_access(group, x_group_code)
         rows = execute_fetchall(conn, engine, sql, (group_id,))
 
     return [
@@ -265,11 +303,16 @@ def list_expenses(group_id: int) -> list[ExpenseResponse]:
     status_code=status.HTTP_201_CREATED,
     tags=["Expenses"],
 )
-def add_expense(group_id: int, payload: ExpenseCreate) -> ExpenseResponse:
+def add_expense(
+    group_id: int,
+    payload: ExpenseCreate,
+    x_group_code: str | None = Header(default=None),
+) -> ExpenseResponse:
     """Record a new shared expense paid by a member of the group."""
     p = placeholder()
     with get_db() as (conn, engine):
-        _ensure_group_exists(conn, engine, group_id)
+        group = _ensure_group_exists(conn, engine, group_id)
+        _verify_group_access(group, x_group_code)
         payer = execute_fetchone(
             conn,
             engine,
@@ -314,18 +357,27 @@ def add_expense(group_id: int, payload: ExpenseCreate) -> ExpenseResponse:
 
 
 @app.delete("/expenses/{expense_id}", status_code=status.HTTP_200_OK, tags=["Expenses"])
-def delete_expense(expense_id: int) -> dict[str, Any]:
+def delete_expense(
+    expense_id: int,
+    x_group_code: str | None = Header(default=None),
+) -> dict[str, Any]:
     """Delete an expense by ID."""
     p = placeholder()
     with get_db() as (conn, engine):
-        affected = execute_delete(
-            conn, engine, f"DELETE FROM expenses WHERE id = {p}", (expense_id,)
+        exp = execute_fetchone(
+            conn, engine, f"SELECT id, group_id FROM expenses WHERE id = {p}", (expense_id,)
         )
-        if affected == 0:
+        if not exp:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Expense with id {expense_id} not found.",
             )
+        group = _ensure_group_exists(conn, engine, int(exp["group_id"]))
+        _verify_group_access(group, x_group_code)
+
+        execute_delete(
+            conn, engine, f"DELETE FROM expenses WHERE id = {p}", (expense_id,)
+        )
 
     return {"deleted": True, "id": expense_id}
 
@@ -339,11 +391,15 @@ def delete_expense(expense_id: int) -> dict[str, Any]:
     response_model=SettlementSummary,
     tags=["Settlements"],
 )
-def get_settlements(group_id: int) -> SettlementSummary:
+def get_settlements(
+    group_id: int,
+    x_group_code: str | None = Header(default=None),
+) -> SettlementSummary:
     """Compute equal-split member balances and minimized settlement transfers."""
     p = placeholder()
     with get_db() as (conn, engine):
         group = _ensure_group_exists(conn, engine, group_id)
+        _verify_group_access(group, x_group_code)
         members = execute_fetchall(
             conn,
             engine,
