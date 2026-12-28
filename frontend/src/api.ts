@@ -4,6 +4,12 @@ export const API_BASE =
   (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, "") ||
   (import.meta.env.DEV ? "http://127.0.0.1:8000" : "/api");
 
+function getPinHeader(groupId?: number): Record<string, string> {
+  if (!groupId) return {};
+  const pin = localStorage.getItem(`splitmate_pin_${groupId}`) || "";
+  return pin ? { "X-Group-Code": pin } : {};
+}
+
 export interface HealthResponse {
   status: string;
   database: "mysql" | "sqlite" | string;
@@ -79,11 +85,11 @@ export class ApiError extends Error {
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
+    ...init,
     headers: {
       "Content-Type": "application/json",
       ...(init?.headers ?? {}),
     },
-    ...init,
   });
 
   if (!res.ok) {
@@ -108,17 +114,20 @@ export const api = {
   getHealth: () => request<HealthResponse>("/health"),
 
   listGroups: () => request<Group[]>("/groups"),
-  createGroup: (name: string) =>
+  createGroup: (name: string, accessCode = "") =>
     request<Group>("/groups", {
       method: "POST",
-      body: JSON.stringify({ name }),
+      body: JSON.stringify({ name, access_code: accessCode }),
     }),
 
   listMembers: (groupId: number) =>
-    request<Member[]>(`/groups/${groupId}/members`),
+    request<Member[]>(`/groups/${groupId}/members`, {
+      headers: getPinHeader(groupId),
+    }),
   addMember: (groupId: number, payload: { name: string; upi_id?: string | null }) =>
     request<Member>(`/groups/${groupId}/members`, {
       method: "POST",
+      headers: getPinHeader(groupId),
       body: JSON.stringify({
         name: payload.name,
         upi_id: payload.upi_id?.trim() ? payload.upi_id.trim() : null,
@@ -126,22 +135,28 @@ export const api = {
     }),
 
   listExpenses: (groupId: number) =>
-    request<Expense[]>(`/groups/${groupId}/expenses`),
+    request<Expense[]>(`/groups/${groupId}/expenses`, {
+      headers: getPinHeader(groupId),
+    }),
   addExpense: (
     groupId: number,
     payload: { paid_by: number; description: string; amount: number }
   ) =>
     request<Expense>(`/groups/${groupId}/expenses`, {
       method: "POST",
+      headers: getPinHeader(groupId),
       body: JSON.stringify(payload),
     }),
-  deleteExpense: (expenseId: number) =>
+  deleteExpense: (expenseId: number, groupId?: number) =>
     request<{ deleted: boolean; id: number }>(`/expenses/${expenseId}`, {
       method: "DELETE",
+      headers: getPinHeader(groupId),
     }),
 
   getSettlements: (groupId: number) =>
-    request<SettlementSummary>(`/groups/${groupId}/settlements`),
+    request<SettlementSummary>(`/groups/${groupId}/settlements`, {
+      headers: getPinHeader(groupId),
+    }),
 };
 
 // ---------------------------------------------------------------------------
