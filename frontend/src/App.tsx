@@ -1,0 +1,511 @@
+import { useCallback, useEffect, useState } from "react";
+import {
+  Wallet,
+  Users,
+  ArrowRightLeft,
+  Sparkles,
+  CheckCircle2,
+  AlertCircle,
+  RefreshCw,
+  Database,
+  Split,
+  X,
+} from "lucide-react";
+import {
+  api,
+  formatINR,
+  type Expense,
+  type Group,
+  type Member,
+  type SettlementSummary,
+} from "./api";
+import { GroupSelector } from "./components/GroupSelector";
+import { AddExpenseForm } from "./components/AddExpenseForm";
+import { ExpenseList } from "./components/ExpenseList";
+import { BalanceSummary } from "./components/BalanceSummary";
+import { SettlementCard } from "./components/SettlementCard";
+
+interface Toast {
+  id: number;
+  type: "success" | "error";
+  message: string;
+}
+
+export function App() {
+  const [dbEngine, setDbEngine] = useState<string | null>(null);
+  const [groups, setGroups] = useState<Group[]>([]);
+  const [selectedGroupId, setSelectedGroupId] = useState<number | null>(null);
+
+  const [members, setMembers] = useState<Member[]>([]);
+  const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [settlement, setSettlement] = useState<SettlementSummary | null>(null);
+
+  const [loadingGroups, setLoadingGroups] = useState(true);
+  const [loadingGroupData, setLoadingGroupData] = useState(false);
+  const [backendError, setBackendError] = useState<string | null>(null);
+  const [toasts, setToasts] = useState<Toast[]>([]);
+
+  const pushToast = useCallback((type: Toast["type"], message: string) => {
+    const id = Date.now() + Math.floor(Math.random() * 1000);
+    setToasts((prev) => [...prev.slice(-3), { id, type, message }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3200);
+  }, []);
+
+  const dismissToast = (id: number) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  };
+
+  const fetchGroupDetails = useCallback(async (groupId: number) => {
+    setLoadingGroupData(true);
+    try {
+      const [memberList, expenseList, summary] = await Promise.all([
+        api.listMembers(groupId),
+        api.listExpenses(groupId),
+        api.getSettlements(groupId),
+      ]);
+      setMembers(memberList);
+      setExpenses(expenseList);
+      setSettlement(summary);
+      setBackendError(null);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Failed to load group details.";
+      setBackendError(msg);
+      pushToast("error", msg);
+    } finally {
+      setLoadingGroupData(false);
+    }
+  }, [pushToast]);
+
+  const loadGroupsAndHealth = useCallback(
+    async (preferredGroupId?: number | null) => {
+      setLoadingGroups(true);
+      try {
+        const [health, groupList] = await Promise.all([
+          api.getHealth().catch(() => null),
+          api.listGroups(),
+        ]);
+        if (health) setDbEngine(health.database);
+        setGroups(groupList);
+        setBackendError(null);
+
+        if (groupList.length === 0) {
+          setSelectedGroupId(null);
+          setMembers([]);
+          setExpenses([]);
+          setSettlement(null);
+        } else {
+          const targetId =
+            preferredGroupId &&
+            groupList.some((g) => g.id === preferredGroupId)
+              ? preferredGroupId
+              : groupList[0].id;
+          setSelectedGroupId(targetId);
+          await fetchGroupDetails(targetId);
+        }
+      } catch (err) {
+        setBackendError(
+          err instanceof Error
+            ? `Cannot reach SplitMate API: ${err.message}. Make sure the FastAPI backend is running on port 8000.`
+            : "Cannot reach SplitMate API."
+        );
+      } finally {
+        setLoadingGroups(false);
+      }
+    },
+    [fetchGroupDetails]
+  );
+
+  useEffect(() => {
+    loadGroupsAndHealth();
+  }, [loadGroupsAndHealth]);
+
+  const refreshActiveGroup = useCallback(
+    async (groupId: number) => {
+      const [groupList] = await Promise.all([
+        api.listGroups(),
+        fetchGroupDetails(groupId),
+      ]);
+      setGroups(groupList);
+    },
+    [fetchGroupDetails]
+  );
+
+  const handleSelectGroup = (groupId: number) => {
+    if (groupId === selectedGroupId) return;
+    setSelectedGroupId(groupId);
+    fetchGroupDetails(groupId);
+  };
+
+  const handleCreateGroup = async (name: string) => {
+    const created = await api.createGroup(name);
+    const updatedGroups = await api.listGroups();
+    setGroups(updatedGroups);
+    setSelectedGroupId(created.id);
+    await fetchGroupDetails(created.id);
+    pushToast("success", `Group "${created.name}" created.`);
+  };
+
+  const handleAddMember = async (payload: {
+    name: string;
+    upi_id?: string | null;
+  }) => {
+    if (!selectedGroupId) return;
+    const added = await api.addMember(selectedGroupId, payload);
+    await refreshActiveGroup(selectedGroupId);
+    pushToast("success", `${added.name} added to the group.`);
+  };
+
+  const handleAddExpense = async (payload: {
+    paid_by: number;
+    description: string;
+    amount: number;
+  }) => {
+    if (!selectedGroupId) return;
+    const added = await api.addExpense(selectedGroupId, payload);
+    await refreshActiveGroup(selectedGroupId);
+    pushToast(
+      "success",
+      `Added "${added.description}" (${formatINR(added.amount)}).`
+    );
+  };
+
+  const handleDeleteExpense = async (expenseId: number) => {
+    if (!selectedGroupId) return;
+    try {
+      await api.deleteExpense(expenseId);
+      await refreshActiveGroup(selectedGroupId);
+      pushToast("success", "Expense deleted and balances updated.");
+    } catch (err) {
+      pushToast(
+        "error",
+        err instanceof Error ? err.message : "Failed to delete expense."
+      );
+    }
+  };
+
+  const activeGroup = groups.find((g) => g.id === selectedGroupId) ?? null;
+  const totalSpend = settlement?.total_spend ?? 0;
+  const fairShare = settlement?.fair_share ?? 0;
+  const transfersNeeded = settlement?.transfers_needed ?? 0;
+  const maxPossible = settlement?.max_possible_transfers ?? 0;
+  const savedTransfers = Math.max(0, maxPossible - transfersNeeded);
+
+  return (
+    <div className="min-h-screen bg-gradient-to-b from-indigo-50/50 via-slate-50 to-slate-50">
+      {/* Top Navbar */}
+      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/85 backdrop-blur-md">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-sm shadow-indigo-200">
+              <Split className="h-5 w-5" />
+            </div>
+            <div>
+              <h1 className="text-lg font-extrabold tracking-tight text-slate-900">
+                SplitMate
+              </h1>
+              <p className="hidden text-xs font-medium text-slate-500 sm:block">
+                Group Expense Splitter • Greedy Debt Simplification • UPI
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            {dbEngine && (
+              <span
+                className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wide text-slate-600"
+                title={`Active backend database engine: ${dbEngine}`}
+              >
+                <Database className="h-3 w-3 text-indigo-500" />
+                {dbEngine}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => loadGroupsAndHealth(selectedGroupId)}
+              disabled={loadingGroups || loadingGroupData}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
+              title="Refresh data"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${
+                  loadingGroups || loadingGroupData ? "animate-spin" : ""
+                }`}
+              />
+              <span className="hidden sm:inline">Refresh</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-6 sm:py-8">
+        {/* Group Switcher */}
+        <section aria-label="Group selector">
+          <GroupSelector
+            groups={groups}
+            selectedGroupId={selectedGroupId}
+            onSelectGroup={handleSelectGroup}
+            onCreateGroup={handleCreateGroup}
+            isLoading={loadingGroups}
+          />
+        </section>
+
+        {/* Backend Connection Banner */}
+        {backendError && (
+          <div className="flex items-start gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3.5 text-sm text-rose-800">
+            <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" />
+            <div className="flex-1">
+              <p className="font-semibold">Connection Issue</p>
+              <p className="mt-0.5 text-xs text-rose-700">{backendError}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => loadGroupsAndHealth(selectedGroupId)}
+              className="cursor-pointer rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        {/* 3 Summary Metric Cards */}
+        <section
+          aria-label="Summary metrics"
+          className="grid grid-cols-1 gap-4 sm:grid-cols-3"
+        >
+          {/* Total Group Spend */}
+          <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-xs transition-shadow hover:shadow-sm">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                Total Group Spend
+              </p>
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
+                <Wallet className="h-4.5 w-4.5" />
+              </div>
+            </div>
+            <p className="mt-3 text-3xl font-extrabold tracking-tight text-slate-900 tabular-nums">
+              {loadingGroupData && !settlement ? "—" : formatINR(totalSpend)}
+            </p>
+            <p className="mt-1.5 text-xs text-slate-500">
+              {activeGroup
+                ? `${expenses.length} ${
+                    expenses.length === 1 ? "expense" : "expenses"
+                  } in ${activeGroup.name}`
+                : "Select or create a group"}
+            </p>
+          </div>
+
+          {/* Fair Share per Person */}
+          <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-xs transition-shadow hover:shadow-sm">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                Fair Share per Person
+              </p>
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-sky-50 text-sky-600">
+                <Users className="h-4.5 w-4.5" />
+              </div>
+            </div>
+            <p className="mt-3 text-3xl font-extrabold tracking-tight text-slate-900 tabular-nums">
+              {loadingGroupData && !settlement ? "—" : formatINR(fairShare)}
+            </p>
+            <p className="mt-1.5 text-xs text-slate-500">
+              {members.length > 0
+                ? `Equal split across ${members.length} ${
+                    members.length === 1 ? "member" : "members"
+                  }`
+                : "Add members to calculate share"}
+            </p>
+          </div>
+
+          {/* Transfers Needed */}
+          <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-xs transition-shadow hover:shadow-sm">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                Transfers Needed
+              </p>
+              <div
+                className={`flex h-9 w-9 items-center justify-center rounded-xl ${
+                  transfersNeeded === 0
+                    ? "bg-emerald-50 text-emerald-600"
+                    : "bg-violet-50 text-violet-600"
+                }`}
+              >
+                <ArrowRightLeft className="h-4.5 w-4.5" />
+              </div>
+            </div>
+            <div className="mt-3 flex items-baseline gap-2.5">
+              <p className="text-3xl font-extrabold tracking-tight text-slate-900 tabular-nums">
+                {loadingGroupData && !settlement ? "—" : transfersNeeded}
+              </p>
+              {savedTransfers > 0 && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-200">
+                  Saved {savedTransfers}
+                </span>
+              )}
+            </div>
+            <p className="mt-1.5 text-xs text-slate-500">
+              {transfersNeeded === 0
+                ? totalSpend > 0
+                  ? "Everyone is completely settled up"
+                  : "No pending settlements"
+                : `Minimized from up to ${maxPossible} pairwise ${
+                    maxPossible === 1 ? "transfer" : "transfers"
+                  }`}
+            </p>
+          </div>
+        </section>
+
+        {/* Main Workspace Grid */}
+        {selectedGroupId !== null ? (
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            {/* Left Primary Column */}
+            <div className="space-y-6 lg:col-span-7">
+              {/* Prominent Simplified Settlements Card */}
+              <section className="rounded-2xl border border-indigo-200/70 bg-white shadow-sm shadow-indigo-100/40">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-4 sm:px-6">
+                  <div className="flex items-center gap-2.5">
+                    <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-white shadow-xs shadow-indigo-200">
+                      <Sparkles className="h-4 w-4" />
+                    </div>
+                    <div>
+                      <h2 className="text-base font-bold text-slate-900">
+                        Simplified Settlements
+                      </h2>
+                      <p className="text-xs text-slate-500">
+                        Minimum UPI transfers to settle the entire group
+                      </p>
+                    </div>
+                  </div>
+
+                  <span className="inline-flex items-center gap-1 rounded-full border border-indigo-100 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700">
+                    Greedy Heaps • O(N log N)
+                  </span>
+                </div>
+
+                <div className="p-5 sm:p-6">
+                  {loadingGroupData && !settlement ? (
+                    <div className="space-y-3">
+                      <div className="h-20 animate-pulse rounded-xl bg-slate-100" />
+                      <div className="h-20 animate-pulse rounded-xl bg-slate-100" />
+                    </div>
+                  ) : !settlement || settlement.settlements.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-emerald-200 bg-emerald-50/40 px-6 py-10 text-center">
+                      <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-full bg-emerald-100 text-emerald-600">
+                        <CheckCircle2 className="h-6 w-6" />
+                      </div>
+                      <p className="text-sm font-bold text-slate-900">
+                        {members.length === 0
+                          ? "Add friends to get started"
+                          : totalSpend === 0
+                          ? "No expenses logged yet"
+                          : "All settled up!"}
+                      </p>
+                      <p className="mt-1 text-xs text-slate-500">
+                        {members.length === 0
+                          ? "Add at least two members in Group Balances to split expenses."
+                          : totalSpend === 0
+                          ? "Add an expense on the right and SplitMate will compute the optimal plan."
+                          : "Every member's net balance is within ₹0.01 — zero transfers needed."}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {settlement.settlements.map((t) => (
+                        <SettlementCard
+                          key={`${t.from_id}-${t.to_id}-${t.amount}`}
+                          transfer={t}
+                          onCopySuccess={(msg) => pushToast("success", msg)}
+                          onCopyError={(msg) => pushToast("error", msg)}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </section>
+
+              {/* Expense List */}
+              <ExpenseList
+                expenses={expenses}
+                onDeleteExpense={handleDeleteExpense}
+                isLoading={loadingGroupData && expenses.length === 0}
+              />
+            </div>
+
+            {/* Right Sidebar Column */}
+            <div className="space-y-6 lg:col-span-5">
+              <AddExpenseForm
+                members={members}
+                onAddExpense={handleAddExpense}
+                disabled={loadingGroupData}
+              />
+
+              <BalanceSummary
+                balances={settlement?.balances ?? []}
+                totalSpend={totalSpend}
+                onAddMember={handleAddMember}
+                isLoading={loadingGroupData && !settlement}
+              />
+            </div>
+          </div>
+        ) : (
+          !loadingGroups &&
+          !backendError && (
+            <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-12 text-center">
+              <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600">
+                <Users className="h-6 w-6" />
+              </div>
+              <h2 className="text-base font-bold text-slate-900">
+                Create your first SplitMate group
+              </h2>
+              <p className="mt-1 text-sm text-slate-500">
+                Click <span className="font-semibold text-indigo-600">+ New Group</span> above
+                to start splitting trip or hostel bills.
+              </p>
+            </div>
+          )
+        )}
+      </main>
+
+      {/* Footer */}
+      <footer className="mt-8 border-t border-slate-200/70 py-5 text-center text-xs text-slate-400">
+        SplitMate • Built with FastAPI, React, TypeScript &amp; Greedy Dual-Heap Debt Simplification
+      </footer>
+
+      {/* Toast Stack */}
+      <div
+        aria-live="polite"
+        className="pointer-events-none fixed bottom-4 right-4 z-50 flex w-full max-w-sm flex-col gap-2 px-4 sm:px-0"
+      >
+        {toasts.map((toast) => (
+          <div
+            key={toast.id}
+            className={`animate-slide-up pointer-events-auto flex items-center gap-2.5 rounded-xl border px-4 py-3 text-sm font-medium shadow-lg ${
+              toast.type === "success"
+                ? "border-emerald-200 bg-white text-slate-800"
+                : "border-rose-200 bg-rose-50 text-rose-800"
+            }`}
+          >
+            {toast.type === "success" ? (
+              <CheckCircle2 className="h-4.5 w-4.5 shrink-0 text-emerald-600" />
+            ) : (
+              <AlertCircle className="h-4.5 w-4.5 shrink-0 text-rose-600" />
+            )}
+            <span className="flex-1 text-xs sm:text-sm">{toast.message}</span>
+            <button
+              type="button"
+              onClick={() => dismissToast(toast.id)}
+              className="cursor-pointer rounded-md p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+              aria-label="Dismiss notification"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export default App;
