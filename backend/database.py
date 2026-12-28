@@ -58,6 +58,7 @@ def _mysql_config() -> dict[str, Any] | None:
         "charset": "utf8mb4",
         "cursorclass": DictCursor,
         "autocommit": False,
+        "ssl": {},
     }
 
 
