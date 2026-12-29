@@ -199,7 +199,17 @@ export function App() {
       return;
     }
 
-    const exists = groups.some((g) => g.id === groupId);
+    // Always fetch the latest list from the backend first
+    let latestGroups = groups;
+    try {
+      latestGroups = await api.listGroups();
+      setGroups(latestGroups);
+    } catch {
+      pushToast("error", "Could not reach the server to verify the Group ID.");
+      return;
+    }
+
+    const exists = latestGroups.some((g) => g.id === groupId);
     if (!exists) {
       pushToast("error", `Group #${groupId} not found.`);
       return;
@@ -222,7 +232,6 @@ export function App() {
       pushToast("error", "Could not join group. Check the PIN and try again.");
     }
   };
-
   const handleCreateGroup = async (name: string) => {
     const pin = window.prompt(
       `Optional: Set a PIN / access code for "${name}" (leave blank for no PIN):`
