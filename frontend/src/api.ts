@@ -39,6 +39,7 @@ export interface Expense {
   paid_by_name: string;
   description: string;
   amount: number;
+  proof_url?: string | null;
   created_at: string;
 }
 
@@ -72,6 +73,17 @@ export interface SettlementSummary {
   transfers_needed: number;
   balances: MemberBalance[];
   settlements: SettlementTransfer[];
+}
+
+export interface SettlementPayment {
+  id: number;
+  group_id: number;
+  from_user_id: number;
+  to_user_id: number;
+  amount: number;
+  proof_url?: string | null;
+  status: "pending" | "approved";
+  paid_at: string;
 }
 
 export class ApiError extends Error {
@@ -110,6 +122,34 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
+export async function uploadProofImage(file: File): Promise<string> {
+  const cloudName = import.meta.env.VITE_CLOUDINARY_CLOUD_NAME as string | undefined;
+  const uploadPreset = import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET as string | undefined;
+
+  if (!cloudName || !uploadPreset) {
+    throw new Error("Cloudinary environment variables are missing.");
+  }
+
+  const formData = new FormData();
+  formData.append("file", file);
+  formData.append("upload_preset", uploadPreset);
+
+  const res = await fetch(
+    `https://api.cloudinary.com/v1_1/${cloudName}/image/upload`,
+    {
+      method: "POST",
+      body: formData,
+    }
+  );
+
+  if (!res.ok) {
+    throw new Error("Failed to upload proof image.");
+  }
+
+  const data = await res.json();
+  return data.secure_url as string;
+}
+
 export const api = {
   getHealth: () => request<HealthResponse>("/health"),
 
@@ -140,7 +180,12 @@ export const api = {
     }),
   addExpense: (
     groupId: number,
-    payload: { paid_by: number; description: string; amount: number }
+    payload: {
+      paid_by: number;
+      description: string;
+      amount: number;
+      proof_url?: string | null;
+    }
   ) =>
     request<Expense>(`/groups/${groupId}/expenses`, {
       method: "POST",
@@ -157,6 +202,41 @@ export const api = {
     request<SettlementSummary>(`/groups/${groupId}/settlements`, {
       headers: getPinHeader(groupId),
     }),
+
+  listSettlementPayments: (groupId: number) =>
+    request<SettlementPayment[]>(`/groups/${groupId}/settlement-payments`, {
+      headers: getPinHeader(groupId),
+    }),
+  markSettlementPaid: (
+    groupId: number,
+    payload: {
+      from_user_id: number;
+      to_user_id: number;
+      amount: number;
+      proof_url?: string | null;
+    }
+  ) =>
+    request<SettlementPayment>(`/groups/${groupId}/settlement-payments`, {
+      method: "POST",
+      headers: getPinHeader(groupId),
+      body: JSON.stringify(payload),
+    }),
+  approveSettlementPayment: (groupId: number, paymentId: number) =>
+    request<SettlementPayment>(
+      `/groups/${groupId}/settlement-payments/${paymentId}/approve`,
+      {
+        method: "PATCH",
+        headers: getPinHeader(groupId),
+      }
+    ),
+  rejectSettlementPayment: (groupId: number, paymentId: number) =>
+    request<{ deleted: boolean; id: number }>(
+      `/groups/${groupId}/settlement-payments/${paymentId}`,
+      {
+        method: "DELETE",
+        headers: getPinHeader(groupId),
+      }
+    ),
 };
 
 // ---------------------------------------------------------------------------
