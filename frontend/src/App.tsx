@@ -11,6 +11,7 @@ import {
   Split,
   X,
   Lock,
+  UserPlus,
 } from "lucide-react";
 import {
   api,
@@ -80,7 +81,7 @@ export function App() {
   };
 
   const fetchGroupDetails = useCallback(
-    async (groupId: number) => {
+    async (groupId: number): Promise<boolean> => {
       setLoadingGroupData(true);
       try {
         const [memberList, expenseList, summary] = await Promise.all([
@@ -93,6 +94,7 @@ export function App() {
         setSettlement(summary);
         setLockedGroupId(null);
         setBackendError(null);
+        return true;
       } catch (err) {
         const msg =
           err instanceof Error ? err.message : "Failed to load group details.";
@@ -106,6 +108,7 @@ export function App() {
           setBackendError(msg);
           pushToast("error", msg);
         }
+        return false;
       } finally {
         setLoadingGroupData(false);
       }
@@ -178,8 +181,46 @@ export function App() {
     e.preventDefault();
     if (!lockedGroupId || !pinInput.trim()) return;
     localStorage.setItem(PIN_KEY(lockedGroupId), pinInput.trim());
-    await fetchGroupDetails(lockedGroupId);
-    addMyGroupId(lockedGroupId);
+    const ok = await fetchGroupDetails(lockedGroupId);
+    if (ok) {
+      addMyGroupId(lockedGroupId);
+      pushToast("success", "Group unlocked.");
+    } else {
+      pushToast("error", "Wrong PIN. Please try again.");
+    }
+  };
+
+  const handleJoinGroup = async () => {
+    const rawId = window.prompt("Enter the Group ID shared with you:");
+    if (!rawId) return;
+    const groupId = Number(rawId.trim());
+    if (!Number.isInteger(groupId) || groupId <= 0) {
+      pushToast("error", "Please enter a valid numeric Group ID.");
+      return;
+    }
+
+    const exists = groups.some((g) => g.id === groupId);
+    if (!exists) {
+      pushToast("error", `Group #${groupId} not found.`);
+      return;
+    }
+
+    const pin = window.prompt(
+      `Enter the PIN for Group #${groupId} (leave blank if it has no PIN):`
+    );
+    const cleanPin = pin ? pin.trim() : "";
+    if (cleanPin) {
+      localStorage.setItem(PIN_KEY(groupId), cleanPin);
+    }
+
+    setSelectedGroupId(groupId);
+    const ok = await fetchGroupDetails(groupId);
+    if (ok) {
+      addMyGroupId(groupId);
+      pushToast("success", `Joined Group #${groupId}.`);
+    } else {
+      pushToast("error", "Could not join group. Check the PIN and try again.");
+    }
   };
 
   const handleCreateGroup = async (name: string) => {
@@ -199,8 +240,8 @@ export function App() {
     pushToast(
       "success",
       accessCode
-        ? `Group "${created.name}" created with PIN protection.`
-        : `Group "${created.name}" created.`
+        ? `Group "${created.name}" (ID: ${created.id}) created with PIN protection.`
+        : `Group "${created.name}" (ID: ${created.id}) created.`
     );
   };
 
@@ -282,6 +323,16 @@ export function App() {
             )}
             <button
               type="button"
+              onClick={handleJoinGroup}
+              disabled={loadingGroups}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 transition-colors hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-60"
+              title="Join an existing group using Group ID and PIN"
+            >
+              <UserPlus className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Join Group</span>
+            </button>
+            <button
+              type="button"
               onClick={() => loadGroupsAndHealth(selectedGroupId)}
               disabled={loadingGroups || loadingGroupData}
               className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
@@ -335,7 +386,7 @@ export function App() {
               <Lock className="h-6 w-6" />
             </div>
             <h2 className="text-base font-bold text-slate-900">
-              {activeGroup?.name ?? "Group"} is PIN-protected
+              {activeGroup?.name ?? `Group #${lockedGroupId}`} is PIN-protected
             </h2>
             <p className="mt-1 text-xs text-slate-500">
               Enter the group PIN to view members, expenses, and settlements.
@@ -381,7 +432,7 @@ export function App() {
                   {activeGroup
                     ? `${expenses.length} ${
                         expenses.length === 1 ? "expense" : "expenses"
-                      } in ${activeGroup.name}`
+                      } in ${activeGroup.name} (ID: ${activeGroup.id})`
                     : "Select or create a group"}
                 </p>
               </div>
@@ -550,7 +601,9 @@ export function App() {
                   </h2>
                   <p className="mt-1 text-sm text-slate-500">
                     Click <span className="font-semibold text-indigo-600">+ New Group</span> above
-                    to start splitting trip or hostel bills.
+                    to start splitting trip or hostel bills, or click{" "}
+                    <span className="font-semibold text-indigo-600">Join Group</span> to open a
+                    friend&apos;s group.
                   </p>
                 </div>
               )
