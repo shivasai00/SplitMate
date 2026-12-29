@@ -19,6 +19,7 @@ import {
   type Expense,
   type Group,
   type Member,
+  type SettlementPayment,
   type SettlementSummary,
 } from "./api";
 import { GroupSelector } from "./components/GroupSelector";
@@ -60,6 +61,9 @@ export function App() {
   const [members, setMembers] = useState<Member[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [settlement, setSettlement] = useState<SettlementSummary | null>(null);
+  const [settlementPayments, setSettlementPayments] = useState<
+    SettlementPayment[]
+  >([]);
 
   const [loadingGroups, setLoadingGroups] = useState(true);
   const [loadingGroupData, setLoadingGroupData] = useState(false);
@@ -84,14 +88,16 @@ export function App() {
     async (groupId: number): Promise<boolean> => {
       setLoadingGroupData(true);
       try {
-        const [memberList, expenseList, summary] = await Promise.all([
+        const [memberList, expenseList, summary, payments] = await Promise.all([
           api.listMembers(groupId),
           api.listExpenses(groupId),
           api.getSettlements(groupId),
+          api.listSettlementPayments(groupId).catch(() => []),
         ]);
         setMembers(memberList);
         setExpenses(expenseList);
         setSettlement(summary);
+        setSettlementPayments(payments);
         setLockedGroupId(null);
         setBackendError(null);
         return true;
@@ -103,6 +109,7 @@ export function App() {
           setMembers([]);
           setExpenses([]);
           setSettlement(null);
+          setSettlementPayments([]);
           setBackendError(null);
         } else {
           setBackendError(msg);
@@ -140,6 +147,7 @@ export function App() {
           setMembers([]);
           setExpenses([]);
           setSettlement(null);
+          setSettlementPayments([]);
           setLockedGroupId(null);
         }
       } catch (err) {
@@ -232,6 +240,7 @@ export function App() {
       pushToast("error", "Could not join group. Check the PIN and try again.");
     }
   };
+
   const handleCreateGroup = async (name: string) => {
     const pin = window.prompt(
       `Optional: Set a PIN / access code for "${name}" (leave blank for no PIN):`
@@ -268,6 +277,7 @@ export function App() {
     paid_by: number;
     description: string;
     amount: number;
+    proof_url?: string | null;
   }) => {
     if (!selectedGroupId) return;
     const added = await api.addExpense(selectedGroupId, payload);
@@ -288,6 +298,46 @@ export function App() {
       pushToast(
         "error",
         err instanceof Error ? err.message : "Failed to delete expense."
+      );
+    }
+  };
+
+  const handleMarkSettlementPaid = async (payload: {
+    from_user_id: number;
+    to_user_id: number;
+    amount: number;
+    proof_url?: string | null;
+  }) => {
+    if (!selectedGroupId) return;
+    await api.markSettlementPaid(selectedGroupId, payload);
+    await fetchGroupDetails(selectedGroupId);
+    pushToast("success", "Marked as paid — waiting for receiver approval.");
+  };
+
+  const handleApproveSettlement = async (paymentId: number) => {
+    if (!selectedGroupId) return;
+    try {
+      await api.approveSettlementPayment(selectedGroupId, paymentId);
+      await fetchGroupDetails(selectedGroupId);
+      pushToast("success", "Payment approved and marked as settled.");
+    } catch (err) {
+      pushToast(
+        "error",
+        err instanceof Error ? err.message : "Failed to approve payment."
+      );
+    }
+  };
+
+  const handleRejectSettlement = async (paymentId: number) => {
+    if (!selectedGroupId) return;
+    try {
+      await api.rejectSettlementPayment(selectedGroupId, paymentId);
+      await fetchGroupDetails(selectedGroupId);
+      pushToast("success", "Payment rejected and reset to unpaid.");
+    } catch (err) {
+      pushToast(
+        "error",
+        err instanceof Error ? err.message : "Failed to reject payment."
       );
     }
   };
@@ -561,14 +611,28 @@ export function App() {
                         </div>
                       ) : (
                         <div className="space-y-3">
-                          {settlement.settlements.map((t) => (
-                            <SettlementCard
-                              key={`${t.from_id}-${t.to_id}-${t.amount}`}
-                              transfer={t}
-                              onCopySuccess={(msg) => pushToast("success", msg)}
-                              onCopyError={(msg) => pushToast("error", msg)}
-                            />
-                          ))}
+                          {settlement.settlements.map((t) => {
+                            const matchedPayment =
+                              settlementPayments.find(
+                                (p) =>
+                                  p.from_user_id === t.from_id &&
+                                  p.to_user_id === t.to_id &&
+                                  Math.abs(p.amount - t.amount) < 0.01
+                              ) ?? null;
+
+                            return (
+                              <SettlementCard
+                                key={`${t.from_id}-${t.to_id}-${t.amount}`}
+                                transfer={t}
+                                payment={matchedPayment}
+                                onMarkPaid={handleMarkSettlementPaid}
+                                onApprove={handleApproveSettlement}
+                                onReject={handleRejectSettlement}
+                                onCopySuccess={(msg) => pushToast("success", msg)}
+                                onCopyError={(msg) => pushToast("error", msg)}
+                              />
+                            );
+                          })}
                         </div>
                       )}
                     </div>
