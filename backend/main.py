@@ -30,6 +30,8 @@ from schemas import (
     HealthResponse,
     MemberCreate,
     MemberResponse,
+    SettlementPaymentCreate,
+    SettlementPaymentResponse,
     SettlementSummary,
 )
 
@@ -272,6 +274,7 @@ def list_expenses(
             u.name AS paid_by_name,
             e.description,
             e.amount,
+            e.proof_url,
             e.created_at
         FROM expenses e
         INNER JOIN users u ON u.id = e.paid_by
@@ -291,6 +294,7 @@ def list_expenses(
             paid_by_name=str(r["paid_by_name"]),
             description=str(r["description"]),
             amount=round(float(r["amount"]), 2),
+            proof_url=r.get("proof_url"),
             created_at=r["created_at"],
         )
         for r in rows
@@ -328,15 +332,15 @@ def add_expense(
         expense_id = execute_insert(
             conn,
             engine,
-            f"INSERT INTO expenses (group_id, paid_by, description, amount) VALUES ({p}, {p}, {p}, {p})",
-            (group_id, payload.paid_by, payload.description, float(payload.amount)),
+            f"INSERT INTO expenses (group_id, paid_by, description, amount, proof_url) VALUES ({p}, {p}, {p}, {p}, {p})",
+            (group_id, payload.paid_by, payload.description, float(payload.amount), payload.proof_url),
         )
         created = execute_fetchone(
             conn,
             engine,
             f"""
             SELECT e.id, e.group_id, e.paid_by, u.name AS paid_by_name,
-                   e.description, e.amount, e.created_at
+                   e.description, e.amount, e.proof_url, e.created_at
             FROM expenses e
             INNER JOIN users u ON u.id = e.paid_by
             WHERE e.id = {p}
@@ -352,6 +356,7 @@ def add_expense(
         paid_by_name=str(created["paid_by_name"]),
         description=str(created["description"]),
         amount=round(float(created["amount"]), 2),
+        proof_url=created.get("proof_url"),
         created_at=created["created_at"],
     )
 
@@ -427,3 +432,184 @@ def get_settlements(
         balances=result["balances"],
         settlements=result["settlements"],
     )
+
+
+# ---------------------------------------------------------------------------
+# Settlement Payments (2-step Paid -> Approve with optional image proof)
+# ---------------------------------------------------------------------------
+
+@app.get(
+    "/groups/{group_id}/settlement-payments",
+    response_model=list[SettlementPaymentResponse],
+    tags=["Settlements"],
+)
+def list_settlement_payments(
+    group_id: int,
+    x_group_code: str | None = Header(default=None),
+) -> list[SettlementPaymentResponse]:
+    """List all settlement payment records for a group."""
+    p = placeholder()
+    with get_db() as (conn, engine):
+        group = _ensure_group_exists(conn, engine, group_id)
+        _verify_group_access(group, x_group_code)
+        rows = execute_fetchall(
+            conn,
+            engine,
+            f"""
+            SELECT id, group_id, from_user_id, to_user_id, amount, proof_url, status, paid_at
+            FROM settlement_payments
+            WHERE group_id = {p}
+            ORDER BY paid_at DESC, id DESC
+            """,
+            (group_id,),
+        )
+
+    return [
+        SettlementPaymentResponse(
+            id=int(r["id"]),
+            group_id=int(r["group_id"]),
+            from_user_id=int(r["from_user_id"]),
+            to_user_id=int(r["to_user_id"]),
+            amount=round(float(r["amount"]), 2),
+            proof_url=r.get("proof_url"),
+            status=str(r["status"]),
+            paid_at=r["paid_at"],
+        )
+        for r in rows
+    ]
+
+
+@app.post(
+    "/groups/{group_id}/settlement-payments",
+    response_model=SettlementPaymentResponse,
+    status_code=status.HTTP_201_CREATED,
+    tags=["Settlements"],
+)
+def create_settlement_payment(
+    group_id: int,
+    payload: SettlementPaymentCreate,
+    x_group_code: str | None = Header(default=None),
+) -> SettlementPaymentResponse:
+    """Mark a settlement transfer as Paid (pending receiver approval)."""
+    p = placeholder()
+    with get_db() as (conn, engine):
+        group = _ensure_group_exists(conn, engine, group_id)
+        _verify_group_access(group, x_group_code)
+        payment_id = execute_insert(
+            conn,
+            engine,
+            f"""
+            INSERT INTO settlement_payments (group_id, from_user_id, to_user_id, amount, proof_url, status)
+            VALUES ({p}, {p}, {p}, {p}, {p}, 'pending')
+            """,
+            (
+                group_id,
+                payload.from_user_id,
+                payload.to_user_id,
+                float(payload.amount),
+                payload.proof_url,
+            ),
+        )
+        created = execute_fetchone(
+            conn,
+            engine,
+            f"""
+            SELECT id, group_id, from_user_id, to_user_id, amount, proof_url, status, paid_at
+            FROM settlement_payments
+            WHERE id = {p}
+            """,
+            (payment_id,),
+        )
+
+    assert created is not None
+    return SettlementPaymentResponse(
+        id=int(created["id"]),
+        group_id=int(created["group_id"]),
+        from_user_id=int(created["from_user_id"]),
+        to_user_id=int(created["to_user_id"]),
+        amount=round(float(created["amount"]), 2),
+        proof_url=created.get("proof_url"),
+        status=str(created["status"]),
+        paid_at=created["paid_at"],
+    )
+
+
+@app.patch(
+    "/groups/{group_id}/settlement-payments/{payment_id}/approve",
+    response_model=SettlementPaymentResponse,
+    tags=["Settlements"],
+)
+def approve_settlement_payment(
+    group_id: int,
+    payment_id: int,
+    x_group_code: str | None = Header(default=None),
+) -> SettlementPaymentResponse:
+    """Approve a pending settlement payment (confirmed by receiver)."""
+    p = placeholder()
+    with get_db() as (conn, engine):
+        group = _ensure_group_exists(conn, engine, group_id)
+        _verify_group_access(group, x_group_code)
+        existing = execute_fetchone(
+            conn,
+            engine,
+            f"SELECT id FROM settlement_payments WHERE id = {p} AND group_id = {p}",
+            (payment_id, group_id),
+        )
+        if not existing:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Settlement payment not found.",
+            )
+        execute_delete(
+            conn,
+            engine,
+            f"UPDATE settlement_payments SET status = 'approved' WHERE id = {p} AND group_id = {p}",
+            (payment_id, group_id),
+        )
+        updated = execute_fetchone(
+            conn,
+            engine,
+            f"""
+            SELECT id, group_id, from_user_id, to_user_id, amount, proof_url, status, paid_at
+            FROM settlement_payments
+            WHERE id = {p}
+            """,
+            (payment_id,),
+        )
+
+    assert updated is not None
+    return SettlementPaymentResponse(
+        id=int(updated["id"]),
+        group_id=int(updated["group_id"]),
+        from_user_id=int(updated["from_user_id"]),
+        to_user_id=int(updated["to_user_id"]),
+        amount=round(float(updated["amount"]), 2),
+        proof_url=updated.get("proof_url"),
+        status=str(updated["status"]),
+        paid_at=updated["paid_at"],
+    )
+
+
+@app.delete(
+    "/groups/{group_id}/settlement-payments/{payment_id}",
+    status_code=status.HTTP_200_OK,
+    tags=["Settlements"],
+)
+def reject_settlement_payment(
+    group_id: int,
+    payment_id: int,
+    x_group_code: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """Reject/delete a pending settlement payment so it returns to unpaid."""
+    p = placeholder()
+    with get_db() as (conn, engine):
+        group = _ensure_group_exists(conn, engine, group_id)
+        _verify_group_access(group, x_group_code)
+        execute_delete(
+            conn,
+            engine,
+            f"DELETE FROM settlement_payments WHERE id = {p} AND group_id = {p} AND status = 'pending'",
+            (payment_id, group_id),
+        )
+
+    return {"deleted": True, "id": payment_id}
