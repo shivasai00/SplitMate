@@ -84,6 +84,7 @@ class ExpenseCreate(BaseModel):
     paid_by: int = Field(..., gt=0, description="Member ID who paid this expense")
     description: str = Field(..., min_length=1, max_length=255, examples=["Hotel Room"])
     amount: Decimal = Field(..., gt=0, max_digits=10, decimal_places=2, examples=[1500.00])
+    proof_url: Optional[str] = Field(default=None, max_length=500)
 
     @field_validator("description")
     @classmethod
@@ -100,6 +101,14 @@ class ExpenseCreate(BaseModel):
             raise ValueError("Amount must be greater than zero.")
         return round(v, 2)
 
+    @field_validator("proof_url")
+    @classmethod
+    def normalize_proof_url(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        return cleaned or None
+
 
 class ExpenseResponse(BaseModel):
     id: int
@@ -108,6 +117,7 @@ class ExpenseResponse(BaseModel):
     paid_by_name: str
     description: str
     amount: float
+    proof_url: Optional[str] = None
     created_at: datetime
 
 
@@ -145,6 +155,43 @@ class SettlementSummary(BaseModel):
     transfers_needed: int
     balances: list[MemberBalance]
     settlements: list[SettlementTransfer]
+
+
+# ---------------------------------------------------------------------------
+# Settlement Payments (2-step Paid -> Approve with optional image proof)
+# ---------------------------------------------------------------------------
+
+class SettlementPaymentCreate(BaseModel):
+    from_user_id: int = Field(..., gt=0, description="Member ID who paid")
+    to_user_id: int = Field(..., gt=0, description="Member ID who receives")
+    amount: Decimal = Field(..., gt=0, max_digits=10, decimal_places=2, examples=[500.00])
+    proof_url: Optional[str] = Field(default=None, max_length=500)
+
+    @field_validator("amount")
+    @classmethod
+    def validate_positive(cls, v: Decimal) -> Decimal:
+        if v <= 0:
+            raise ValueError("Amount must be greater than zero.")
+        return round(v, 2)
+
+    @field_validator("proof_url")
+    @classmethod
+    def normalize_proof_url(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        return cleaned or None
+
+
+class SettlementPaymentResponse(BaseModel):
+    id: int
+    group_id: int
+    from_user_id: int
+    to_user_id: int
+    amount: float
+    proof_url: Optional[str] = None
+    status: str  # "pending" | "approved"
+    paid_at: datetime
 
 
 class HealthResponse(BaseModel):
