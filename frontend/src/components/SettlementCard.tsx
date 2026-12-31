@@ -24,6 +24,7 @@ import {
 interface SettlementCardProps {
   transfer: SettlementTransfer;
   payment?: SettlementPayment | null;
+  currentMemberId?: number | null;
   onMarkPaid: (payload: {
     from_user_id: number;
     to_user_id: number;
@@ -39,6 +40,7 @@ interface SettlementCardProps {
 export function SettlementCard({
   transfer,
   payment,
+  currentMemberId,
   onMarkPaid,
   onApprove,
   onReject,
@@ -50,6 +52,9 @@ export function SettlementCard({
   const [showProofInput, setShowProofInput] = useState(false);
   const [busy, setBusy] = useState(false);
 
+  const isPayer = currentMemberId === transfer.from_id;
+  const isReceiver = currentMemberId === transfer.to_id;
+
   const handleCopy = async () => {
     if (!transfer.upi_link) return;
     try {
@@ -60,7 +65,6 @@ export function SettlementCard({
       );
       window.setTimeout(() => setCopied(false), 2000);
     } catch {
-      // Fallback for non-secure contexts
       try {
         const textarea = document.createElement("textarea");
         textarea.value = transfer.upi_link;
@@ -247,71 +251,79 @@ export function SettlementCard({
         </div>
       </div>
 
-      {/* 2-Step Settlement Workflow */}
+      {/* Role-aware 2-Step Settlement Workflow */}
       <div className="border-t border-slate-200/70 pt-3">
         {!payment && (
           <div className="space-y-2.5">
-            {!showProofInput ? (
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowProofInput(true)}
-                  disabled={busy}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
-                >
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                  Mark Paid (Payer)
-                </button>
-                <span className="text-[11px] text-slate-500">
-                  Optional screenshot proof before submitting
-                </span>
-              </div>
-            ) : (
-              <div className="flex flex-col gap-2 rounded-lg border border-slate-200 bg-white p-3">
-                <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
-                  <ImagePlus className="h-4 w-4 text-indigo-600" />
-                  <span>
-                    {selectedFile
-                      ? selectedFile.name
-                      : "Attach payment screenshot (optional)"}
+            {isPayer ? (
+              !showProofInput ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowProofInput(true)}
+                    disabled={busy}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Mark Paid
+                  </button>
+                  <span className="text-[11px] text-slate-500">
+                    Optional screenshot proof before submitting
                   </span>
-                  <input
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
-                    className="hidden"
-                    onChange={(e) =>
-                      setSelectedFile(e.target.files?.[0] ?? null)
-                    }
-                  />
-                </label>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleConfirmPaid}
-                    disabled={busy}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
-                  >
-                    {busy ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                    )}
-                    {busy ? "Submitting..." : "Submit Paid"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowProofInput(false);
-                      setSelectedFile(null);
-                    }}
-                    disabled={busy}
-                    className="cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-500 hover:bg-slate-100"
-                  >
-                    Cancel
-                  </button>
                 </div>
-              </div>
+              ) : (
+                <div className="flex flex-col gap-2 rounded-lg border border-slate-200 bg-white p-3">
+                  <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
+                    <ImagePlus className="h-4 w-4 text-indigo-600" />
+                    <span>
+                      {selectedFile
+                        ? selectedFile.name
+                        : "Attach payment screenshot (optional)"}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      className="hidden"
+                      onChange={(e) =>
+                        setSelectedFile(e.target.files?.[0] ?? null)
+                      }
+                    />
+                  </label>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleConfirmPaid}
+                      disabled={busy}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
+                    >
+                      {busy ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                      )}
+                      {busy ? "Submitting..." : "Submit Paid"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowProofInput(false);
+                        setSelectedFile(null);
+                      }}
+                      disabled={busy}
+                      className="cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-500 hover:bg-slate-100"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )
+            ) : (
+              <p className="text-xs text-slate-500">
+                {currentMemberId
+                  ? `Waiting for ${transfer.from_name} to mark as paid.`
+                  : `Select your name in "Viewing as" above to mark paid or approve.`}
+              </p>
             )}
           </div>
         )}
@@ -336,26 +348,32 @@ export function SettlementCard({
               )}
             </div>
 
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleApprove}
-                disabled={busy}
-                className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
-              >
-                <ShieldCheck className="h-3.5 w-3.5" />
-                Approve (Receiver)
-              </button>
-              <button
-                type="button"
-                onClick={handleReject}
-                disabled={busy}
-                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-rose-600 hover:bg-rose-50 disabled:opacity-60"
-              >
-                <XCircle className="h-3.5 w-3.5" />
-                Reject
-              </button>
-            </div>
+            {isReceiver ? (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleApprove}
+                  disabled={busy}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  Approve Received
+                </button>
+                <button
+                  type="button"
+                  onClick={handleReject}
+                  disabled={busy}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-rose-600 hover:bg-rose-50 disabled:opacity-60"
+                >
+                  <XCircle className="h-3.5 w-3.5" />
+                  Reject
+                </button>
+              </div>
+            ) : (
+              <span className="text-xs font-medium text-amber-700">
+                Waiting for {transfer.to_name} to approve receipt
+              </span>
+            )}
           </div>
         )}
 
